@@ -30,6 +30,7 @@ import (
 	"github.com/prometheus/common/config"
 
 	// Ensure to load all auth plugins.
+	"k8s.io/client-go/dynamic"
 	clientset "k8s.io/client-go/kubernetes"
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 	"k8s.io/client-go/rest"
@@ -89,6 +90,15 @@ func CreateMetricsClient(clientConnection componentbaseconfig.ClientConnectionCo
 
 	// Create the metrics clientset to access the metrics.k8s.io API
 	return metricsclient.NewForConfig(cfg)
+}
+
+func CreateDynamicClient(clientConnection componentbaseconfig.ClientConnectionConfiguration, userAgt string) (dynamic.Interface, error) {
+	cfg, err := createConfig(clientConnection, userAgt)
+	if err != nil {
+		return nil, fmt.Errorf("unable to create config: %v", err)
+	}
+
+	return dynamic.NewForConfig(cfg)
 }
 
 func GetMasterFromKubeconfig(filename string) (string, error) {

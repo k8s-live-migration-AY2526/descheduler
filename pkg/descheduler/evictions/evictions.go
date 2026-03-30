@@ -19,6 +19,7 @@ package evictions
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"strings"
 	"sync"
 	"time"
@@ -36,6 +37,9 @@ import (
 	"k8s.io/component-base/featuregate"
 	"k8s.io/klog/v2"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/descheduler/metrics"
 	eutils "sigs.k8s.io/descheduler/pkg/descheduler/evictions/utils"
 	"sigs.k8s.io/descheduler/pkg/features"
@@ -228,6 +232,7 @@ type PodEvictor struct {
 	eventRecorder                    events.EventRecorder
 	erCache                          *evictionRequestsCache
 	featureGates                     featuregate.FeatureGate
+	dynamicClient                    dynamic.Interface
 
 	// registeredHandlers contains the registrations of all handlers. It's used to check if all handlers have finished syncing before the scheduling cycles start.
 	registeredHandlers []cache.ResourceEventHandlerRegistration
@@ -239,6 +244,7 @@ func NewPodEvictor(
 	eventRecorder events.EventRecorder,
 	podInformer cache.SharedIndexInformer,
 	featureGates featuregate.FeatureGate,
+	dynamicClient dynamic.Interface,
 	options *Options,
 ) (*PodEvictor, error) {
 	if options == nil {
@@ -259,6 +265,7 @@ func NewPodEvictor(
 		nodePodCount:                     make(nodePodEvictedCount),
 		namespacePodCount:                make(namespacePodEvictCount),
 		featureGates:                     featureGates,
+		dynamicClient:                    dynamicClient,
 	}
 
 	if featureGates.Enabled(features.EvictionsInBackground) {
@@ -522,7 +529,7 @@ func (pe *PodEvictor) EvictPod(ctx context.Context, pod *v1.Pod, opts EvictOptio
 		return err
 	}
 
-	ignore, err := pe.evictPod(ctx, pod, opts)
+	ignore, err := pe.migratePod(ctx, pod, opts) // Migrate instead of evict
 	if err != nil {
 		// err is used only for logging purposes
 		span.AddEvent("Eviction Failed", trace.WithAttributes(attribute.String("node", pod.Spec.NodeName), attribute.String("err", err.Error())))
@@ -566,6 +573,49 @@ func (pe *PodEvictor) EvictPod(ctx context.Context, pod *v1.Pod, opts EvictOptio
 		pe.eventRecorder.Eventf(pod, nil, v1.EventTypeNormal, reason, "Descheduled", "pod eviction from %v node by sigs.k8s.io/descheduler", pod.Spec.NodeName)
 	}
 	return nil
+}
+
+func (pe *PodEvictor) migratePod(ctx context.Context, pod *v1.Pod, opts EvictOptions) (bool, error) {
+	klog.InfoS("DEBUG: Inside PodMigration logic", "dryRun", pe.dryRun, "pod", pod.Name)
+	if pe.dryRun {
+		klog.InfoS("Migrated pod in dry run mode (would create PodMigration CR)", "pod", klog.KObj(pod))
+		return true, nil
+	}
+
+	// Check if PodMigration CRD exists (could check discovery, but here we assume it exists if we are running this modified descheduler)
+	// Create PodMigration CR
+	// Let kube-scheduler decide the target node by not specifying it in the CR.
+
+	// Create PodMigration CR
+	gvr := schema.GroupVersionResource{
+		Group:    "lpm.my.domain",
+		Version:  "v1",
+		Resource: "podmigrations",
+	}
+
+	migrationName := fmt.Sprintf("migrate-%s-%d", pod.Name, rand.Intn(10000))
+
+	migrationCR := map[string]interface{}{
+		"apiVersion": "lpm.my.domain/v1",
+		"kind":       "PodMigration",
+		"metadata": map[string]interface{}{
+			"name":      migrationName,
+			"namespace": pod.Namespace,
+		},
+		"spec": map[string]interface{}{
+			"podName": pod.Name,
+		},
+	}
+
+	_, err := pe.dynamicClient.Resource(gvr).Namespace(pod.Namespace).Create(ctx, &unstructured.Unstructured{Object: migrationCR}, metav1.CreateOptions{})
+	if err != nil {
+		klog.ErrorS(err, "Failed to create PodMigration CR", "pod", klog.KObj(pod))
+		return false, err
+	}
+	klog.InfoS("Created PodMigration CR", "pod", klog.KObj(pod), "migrationName", migrationName)
+
+	// If we successfully created the migration, we consider the pod "evicted" from the descheduler's perspective
+	return true, nil
 }
 
 // return (ignore, err)

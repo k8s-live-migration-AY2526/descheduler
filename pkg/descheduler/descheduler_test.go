@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	apiversion "k8s.io/apimachinery/pkg/version"
 	fakediscovery "k8s.io/client-go/discovery/fake"
+	fakedynamic "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/informers"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
 	corev1listers "k8s.io/client-go/listers/core/v1"
@@ -226,7 +227,10 @@ func initDescheduler(t *testing.T, ctx context.Context, featureGates featuregate
 	}
 
 	// Always create descheduler with real client/factory first to register all informers
-	descheduler, runFnc, err := bootstrapDescheduler(ctx, rs, internalDeschedulerPolicy, "v1", sharedInformerFactory, namespacedSharedInformerFactory, eventRecorder)
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	dynamicClient := fakedynamic.NewSimpleDynamicClient(scheme)
+	descheduler, runFnc, err := bootstrapDescheduler(ctx, rs, internalDeschedulerPolicy, "v1", sharedInformerFactory, namespacedSharedInformerFactory, eventRecorder, dynamicClient)
 	if err != nil {
 		eventBroadcaster.Shutdown()
 		t.Fatalf("Failed to bootstrap a descheduler: %v", err)
@@ -329,7 +333,10 @@ func TestTaintsUpdated(t *testing.T) {
 	var evictedPods []string
 	client.PrependReactor("create", "pods", podEvictionReactionTestingFnc(&evictedPods, nil, nil))
 
-	if err := RunDeschedulerStrategies(ctx, rs, removePodsViolatingNodeTaintsPolicy(), "v1"); err != nil {
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	dynamicClient := fakedynamic.NewSimpleDynamicClient(scheme)
+	if err := RunDeschedulerStrategies(ctx, rs, removePodsViolatingNodeTaintsPolicy(), "v1", dynamicClient); err != nil {
 		t.Fatalf("Unable to run descheduler strategies: %v", err)
 	}
 
@@ -380,7 +387,10 @@ func TestDuplicate(t *testing.T) {
 	var evictedPods []string
 	client.PrependReactor("create", "pods", podEvictionReactionTestingFnc(&evictedPods, nil, nil))
 
-	if err := RunDeschedulerStrategies(ctx, rs, removeDuplicatesPolicy(), "v1"); err != nil {
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	dynamicClient := fakedynamic.NewSimpleDynamicClient(scheme)
+	if err := RunDeschedulerStrategies(ctx, rs, removeDuplicatesPolicy(), "v1", dynamicClient); err != nil {
 		t.Fatalf("Unable to run descheduler strategies: %v", err)
 	}
 
@@ -410,8 +420,11 @@ func TestRootCancel(t *testing.T) {
 	errChan := make(chan error, 1)
 	defer close(errChan)
 
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	dynamicClient := fakedynamic.NewSimpleDynamicClient(scheme)
 	go func() {
-		err := RunDeschedulerStrategies(ctx, rs, dp, "v1")
+		err := RunDeschedulerStrategies(ctx, rs, dp, "v1", dynamicClient)
 		errChan <- err
 	}()
 	cancel()
@@ -446,8 +459,11 @@ func TestRootCancelWithNoInterval(t *testing.T) {
 	errChan := make(chan error, 1)
 	defer close(errChan)
 
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	dynamicClient := fakedynamic.NewSimpleDynamicClient(scheme)
 	go func() {
-		err := RunDeschedulerStrategies(ctx, rs, dp, "v1")
+		err := RunDeschedulerStrategies(ctx, rs, dp, "v1", dynamicClient)
 		errChan <- err
 	}()
 	cancel()
@@ -1345,8 +1361,12 @@ func TestEvictedPodRestorationInDryRun(t *testing.T) {
 	eventBroadcaster, eventRecorder := utils.GetRecorderAndBroadcaster(ctxCancel, client)
 	defer eventBroadcaster.Shutdown()
 
+	scheme := runtime.NewScheme()
+	_ = v1.AddToScheme(scheme)
+	dynamicClient := fakedynamic.NewSimpleDynamicClient(scheme)
+
 	// Always create descheduler with real client/factory first to register all informers
-	descheduler, err := newDescheduler(ctxCancel, rs, internalDeschedulerPolicy, "v1", eventRecorder, rs.Client, sharedInformerFactory, nil, nil)
+	descheduler, err := newDescheduler(ctxCancel, rs, internalDeschedulerPolicy, "v1", eventRecorder, rs.Client, sharedInformerFactory, nil, nil, dynamicClient)
 	if err != nil {
 		t.Fatalf("Unable to create descheduler instance: %v", err)
 	}
@@ -1361,7 +1381,7 @@ func TestEvictedPodRestorationInDryRun(t *testing.T) {
 	}
 
 	// Replace descheduler with one using fake client/factory
-	descheduler, err = newDescheduler(ctxCancel, rs, internalDeschedulerPolicy, "v1", eventRecorder, kubeClientSandbox.fakeClient(), kubeClientSandbox.fakeSharedInformerFactory(), nil, kubeClientSandbox)
+	descheduler, err = newDescheduler(ctxCancel, rs, internalDeschedulerPolicy, "v1", eventRecorder, kubeClientSandbox.fakeClient(), kubeClientSandbox.fakeSharedInformerFactory(), nil, kubeClientSandbox, dynamicClient)
 	if err != nil {
 		t.Fatalf("Unable to create dry run descheduler instance: %v", err)
 	}

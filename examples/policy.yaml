@@ -4,9 +4,23 @@ profiles:
   - name: ProfileName
     pluginConfig:
     - name: "RemoveDuplicates"
+      args:
+        namespaces:
+          exclude:
+            - "live-pod-migration-controller-system"
+            - "cert-manager"
+    - name: "DefaultEvictor"
+      args:
+        podProtections:
+          defaultDisabled:
+             - "PodsWithLocalStorage"
     - name: "RemovePodsViolatingInterPodAntiAffinity"
     - name: "LowNodeUtilization"
       args:
+        evictableNamespaces:
+          exclude:
+            - "live-pod-migration-controller-system"
+            - "cert-manager"
         thresholds:
           "cpu" : 20
           "memory": 20
@@ -25,6 +39,9 @@ profiles:
           - DoNotSchedule
           - ScheduleAnyway
     plugins:
+      filter:
+        enabled:
+          - "DefaultEvictor"
       deschedule:
         enabled:
           - "RemovePodsViolatingInterPodAntiAffinity"
